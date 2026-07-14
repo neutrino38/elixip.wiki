@@ -56,7 +56,8 @@ Elixip provides a [Domain Specific Language](https://elixir.hexdocs.pm/1.20.1/do
 to describe SIP / call scenarios as finite state machines, written as `.exs` files. It covers the `config`
 block, the `state` / `on_events` / `goto` finite-state-machine model, the scenario context (`sip_ctx`),
 sub-scenarios (`sub_fsm`) and cooperative shutdown, exception handling, how the engine works under the hood,
-and the `SIP.Session.*` macro helpers.
+and the `SIP.Session.*` macro helpers — for both **client (UAC)** scenarios and **server (UAS)** scenarios
+(a REGISTER registrar, or a call server that answers incoming `INVITE`s with the `reply_invite*` macros).
 
 **👉 The full DSL reference now lives in [DSL](DSL).**
 
@@ -156,6 +157,166 @@ elixipp -c ives.json --max-run 0 UAC.Register      # walk through every account
 
 Both `elixipp` and `mix scenario` accept a built-in name in place of a file path.
 
+### Running Server (UAS) scenarios — registrar and call server
+
+Run it as a server UAS with one or more `--listen PROTO:PORT` listeners:
+
+```bash
+elixipp --listen udp:5060 scenarios/uas_register.exs         # registrar on UDP/5060
+elixipp --listen tcp:5060 scenarios/uas_register.exs         # registrar on TCP/5060
+elixipp --listen udp:5060 --listen tcp:5060 scenarios/uas_register.exs  # both protocols
+elixipp -l 50 --listen tcp:5060 scenarios/uas_register.exs   # cap at 50 concurrent registrations
+elixipp --listen udp:5060 scenarios/uas_invite.exs           # call server: answer inbound INVITEs
+elixipp -l 20 --listen udp:5060 scenarios/uas_invite.exs     # cap at 20 concurrent calls
+```
+
+`elixipp` reads the scenario type (`uas :register` → `:uas_register`,
+`uas :invite` → `:uas_invite`), starts the listeners and registers a single
+factory (`Elixip.ScenarioUAS`) as either the registration or the call processing
+module. The factory enforces the concurrency quota (`-l` → `503` beyond it) and,
+for a call server, checks the INVITE R-URI against the scenario's `config
+domains:` (a virtual-server domain list, or `:any` catch-all) — a non-served
+domain is rejected with `604 Does Not Exist Anywhere`. One scenario instance is
+spawned per inbound dialog. See the `SIP.Session.CallUAS` reply macros in
+[DSL](DSL).
+
+For TCP, the listener accepts inbound connections and spins up one
+`SIP.Transport.TCP` process per connection. The maximum number of simultaneous
+TCP connections defaults to 100 and can be overridden in `config/config.exs`:
+
+```elixir
+config :elixip2, :tcp_max_connections, 200
+```
+
+Connections exceeding the limit are dropped at the transport level (TCP RST).
+
+A TLS listener (`SIP.Transport.TLSListener`) is now implemented on the same model as
+TCP. See [docs/tls_listener.md](https://github.com/neutrino38/elixip/blob/master/docs/tls_listener.md) for certificate setup, runtime
+configuration, and security recommendations.
+
+A WSS listener (`SIP.Transport.WSSListener`) is also implemented: it binds a TLS
+server socket, performs the WebSocket HTTP upgrade handshake (RFC 6455), and spawns
+one `SIP.Transport.WSS` instance per accepted connection. Certificates are shared with
+the TLS listener (`:tls_certfile` / `:tls_keyfile`). The connection cap defaults to 100
+and can be overridden with `:wss_max_connections`. See [docs/wss_listener.md](https://github.com/neutrino38/elixip/blob/master/docs/wss_listener.md)
+for details.
+
+Scenario can be parametrized using json files as described above.
+
+### Testing the UAS with the UAC, locally (two terminals)
+
+You can exercise the registrar with the client scenario over a real UDP loopback
+on `127.0.0.1`. A genuine REGISTER exchange needs **two OS processes** (each BEAM
+has a single SIP transaction registry, so a single process can't be both the UAC
+and the UAS for the same transaction). They must bind different local UDP ports.
+Since the client now defaults to a random free port (≥ 5000), `--local-port` is
+optional; the examples below keep it explicit for reproducibility:
+
+**UDP loopback:**
+
+```bash
+# Terminal 1 — the registrar (UAS), bound to 127.0.0.1:5060
+elixipp --listen udp:127.0.0.1:5060 scenarios/uas_register.exs
+
+# Terminal 2 — the client (UAC), bound to a different local port, proxy → the UAS
+elixipp --local-port 5070 --local-addr 127.0.0.1 -c uac-loopback.json scenarios/uac_register.exs
+```
+
+**TCP loopback:**
+
+```bash
+# Terminal 1 — the registrar (UAS) on TCP/5060
+elixipp --listen tcp:127.0.0.1:5060 scenarios/uas_register.exs
+
+# Terminal 2 — the client (UAC) targeting the UAS over TCP
+elixipp --local-port 5070 --local-addr 127.0.0.1 -c uac-loopback-tcp.json scenarios/uac_register.exs
+```
+
+`uac-loopback-tcp.json` is identical to the UDP version except the proxy URI uses the `sip-tcp` scheme (or the transport parameter, depending on how your scenario resolves it):
+
+```json
+{
+  "domain": "example.com",
+  "proxyuri": "sip:127.0.0.1:5060;transport=tcp",
+  "proxyusesrv": false,
+  "accounts": [ { "username": "alice", "password": "changeme", "domain": "example.com" } ]
+}
+```
+
+**TLS loopback:**
+
+TLS requires a certificate and private key on the UAS side. See [docs/tls_listener.md](https://github.com/neutrino38/elixip/blob/master/docs/tls_listener.md)
+for how to generate or obtain them. The certificate paths can be set globally in
+`config/runtime.exs` or passed via environment variables before launching `elixipp`.
+
+```bash
+# config/runtime.exs (or export before running)
+# config :elixip2, tls_certfile: "certs/certificate.pem", tls_keyfile: "certs/private_key.pem"
+
+# Terminal 1 — the registrar (UAS) on TLS/5061
+elixipp --listen tls:127.0.0.1:5061 scenarios/uas_register.exs
+
+# Terminal 2 — the client (UAC) targeting the UAS over TLS
+elixipp --local-port 5071 --local-addr 127.0.0.1 -c uac-loopback-tls.json scenarios/uac_register.exs
+```
+
+`uac-loopback-tls.json` points the UAC at the TLS listener:
+
+```json
+{
+  "domain": "example.com",
+  "proxyuri": "sip:127.0.0.1:5061;transport=tls",
+  "proxyusesrv": false,
+  "accounts": [ { "username": "alice", "password": "changeme", "domain": "example.com" } ]
+}
+```
+
+> The UAC uses `SIP.Transport.TLS` which connects outbound; it does not verify the
+> server certificate by default (suitable for self-signed certs in development).
+> See [docs/tls_listener.md](https://github.com/neutrino38/elixip/blob/master/docs/tls_listener.md) for enabling mutual TLS or strict cert
+> verification.
+
+**WSS loopback:**
+
+WSS uses the same certificate files as TLS. The UAC must target the server with a
+`sips:` URI or `transport=wss` parameter.
+
+```bash
+# config/runtime.exs (or export before running)
+# config :elixip2, tls_certfile: "certs/certificate.pem", tls_keyfile: "certs/private_key.pem"
+
+# Terminal 1 — the registrar (UAS) on WSS/5065
+elixipp --listen wss:127.0.0.1:5065 scenarios/uas_register.exs
+
+# Terminal 2 — the client (UAC) targeting the UAS over WSS
+elixipp --local-port 5075 --local-addr 127.0.0.1 -c uac-loopback-wss.json scenarios/uac_register.exs
+```
+
+`uac-loopback-wss.json` points the UAC at the WSS listener:
+
+```json
+{
+  "domain": "example.com",
+  "proxyuri": "sip:127.0.0.1:5065;transport=wss",
+  "proxyusesrv": false,
+  "accounts": [ { "username": "alice", "password": "changeme", "domain": "example.com" } ]
+}
+```
+
+See [docs/wss_listener.md](https://github.com/neutrino38/elixip/blob/master/docs/wss_listener.md) for the full design, certificate
+requirements, and browser/WebRTC client interoperability notes.
+
+`uac-loopback.json` points the client at the UAS:
+
+```json
+{
+  "domain": "example.com",
+  "proxyuri": "sip:127.0.0.1:5060",
+  "proxyusesrv": false,
+  "accounts": [ { "username": "alice", "password": "changeme", "domain": "example.com" } ]
+}
+```
+
 ### Command-line options
 
 ```bash
@@ -169,8 +330,12 @@ elixipp [OPTIONS] <scenario.exs | ModuleName>
 | `--max-run N` | Stop after `N` executions in total. | unlimited (`1` when neither `--limit` nor `--max-run` is set) |
 | `--rate N` | Number of calls started per second. Each new call creation is spaced by `1000 / N` ms. Values greater than `100` are ignored and fall back to the default. | `10` |
 | `-c FILE`, `--config FILE` | JSON file parameterizing the scenario (header + N accounts). Overrides the scenario `config` block. See [Paramétrage par fichier JSON](#paramétrage-par-fichier-json-externe). | none |
+| `--listen PROTO:PORT` | (server mode) Listen for inbound requests on this protocol/port. Repeatable. `PROTO:ADDR:PORT` also pins the advertised local IP; `PROTO` alone (e.g. `--listen udp`) picks a random free port (≥ 5000, availability checked). Protocols: `udp`, `tcp`, `tls`, `wss`. TLS and WSS share the same certificate files; see [docs/tls_listener.md](https://github.com/neutrino38/elixip/blob/master/docs/tls_listener.md) and [docs/wss_listener.md](https://github.com/neutrino38/elixip/blob/master/docs/wss_listener.md) for setup. | `udp:5060` |
+| `--local-port PORT` | (client mode) Local UDP port used to send. Without it, a random free UDP port (≥ 5000) is picked, so a UAC always starts even on a host already serving a UAS on 5060. | random free port ≥ 5000 |
+| `--local-addr ADDR` | (client mode) Local IP advertised in Via/Contact. | first local IPv4 |
 | `--log-file PATH` | Log file path. | `elixipp.log` |
 | `--log-level LEVEL` | File log level: `debug` \| `info` \| `warning` \| `error`. | `debug` |
+| `--log-sequence` | Write one PlantUML sequence diagram per scenario instance. Single call only (`--limit 1`). | off |
 | `-h`, `--help` | Show the help text. | — |
 
 ```bash
