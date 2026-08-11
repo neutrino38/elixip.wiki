@@ -109,6 +109,20 @@ The config instruction declares the SIP parameters used by the scenario (usernam
 domain, proxy, passwd, ...). The framework reads this block to build the initial
 %SIP.Context{} — computing :ha1 from :passwd — before entering initial_state.
 
+Keys it does not recognise are kept in the context appdata, readable with
+`appdata_get/1` — which is how a scenario passes its own parameters through.
+
+One such key is read by the **kelixip** server (and ignored by `elixipp`):
+
+```elixir
+config uses_modules: [:registrar, :auth_db]
+```
+
+It names the loadable modules the script calls, so the server refuses to load the
+script when one of them is not installed, instead of letting the first request die
+on an undefined function. See
+[Modules](Kelixip-Modules).
+
 ## finite state machine description
 
 The scenario is a description of a finite state machine. States are declared
@@ -200,6 +214,18 @@ Those events are formatted as follow:
 { :ms_event, <pid of mediaserver>, <event>}
 ```
 
+**HTTP reply events** are delivered by the `http_GET` macro (see the
+**HTTP.Session** helper below), one per request, tagged so several concurrent
+requests can be told apart:
+
+```Elixir
+{ <tag>, {:ok, %Req.Response{}} }
+{ <tag>, {:error, reason} }   # reason :: :timeout | Req exception | {:crash, r}
+```
+
+`<tag>` is whatever term you passed to `http_GET`; pick one distinctive enough
+not to collide with other events matched in the same `on_events`.
+
 ## media macros
 
 `use SIP.Scenario` pulls in `SIP.Session.Media`, which exposes the media macros:
@@ -219,7 +245,7 @@ The zero-arg `media_connect/0` reads `config :elixip2, :mediaserver`
 be switched between the in-process **Mockup** and the real **Mendooze** MCU
 without editing the scenario — set it in `config/config.exs`, in the scenario's
 own `config` block, or in an external-JSON header (`"mediaserver"` key). See the
-Configuration section of `CLAUDE.md` and `docs/mendooze_interface.md`.
+Configuration section of `CLAUDE.md` and `docs/design/mendooze_interface.md`.
 
 ## transitions: the goto macro, scenario_success(), scenario_failure()
 
@@ -292,7 +318,7 @@ defmodule UAS.RegisterExample do
 end
 ```
 
-See [`scenarios/uas_register.exs`](https://github.com/neutrino38/elixip/blob/master/scenarios/uas_register.exs) for the full scenario,
+See [`apps/elixip2/scenarios/uas_register.exs`](https://github.com/neutrino38/elixip/blob/master/apps/elixip2/scenarios/uas_register.exs) for the full scenario,
 including the reply helpers and the `registered` state.
 
 ### Server (UAS) scenarios — incoming calls
@@ -304,9 +330,15 @@ in its mailbox as the FSM starts.
 
 Replying to the call is done with the `reply_invite*` macros (see
 [SIP.Session.CallUAS](#sipsessioncalluas) below). The scenario **never** has to send
-`100 Trying` (the INVITE server transaction emits it automatically) nor `487 Request
-Terminated` on a CANCEL (also automatic); it is notified of the CANCEL and of the
-final call teardown through `{:CANCEL, …}` and `{:dialog_terminated, …}` events.
+`487 Request Terminated` on a CANCEL (it is automatic); it is notified of the CANCEL
+and of the final call teardown through `{:CANCEL, …}` and `{:dialog_terminated, …}`
+events.
+
+The INVITE server transaction sends **no automatic `100 Trying`** — deployed behind a
+proxy that answers one of its own, a second 100 is just a duplicate on the wire. A
+scenario that answers slowly and wants to stop the caller's retransmissions sends it
+itself with `reply_invite(100, "Trying")`; until anything is answered, the transaction
+absorbs the retransmitted INVITEs.
 
 ```elixir
 defmodule UAS.InviteExample do
@@ -545,6 +577,27 @@ in scenarios. They should cover most standard cases.
 All these macros operate on the implicit `sip_ctx` variable: they update it in place and store the
 outcome of the operation in `sip_ctx.lasterr` (`:ok` on success, `{:error, reason}` otherwise).
 
+### Where instrumentation lives — never in the SIP stack
+
+Every helper reports the command it issues to `SIP.Scenario.Monitor` (`note_command/2`), which is what
+feeds the `--monitor` live view and `kelictl monitor`. That reporting belongs to the **session layer**:
+`SIP.Dialog` and below are a plain SIP stack and must stay unaware that scenarios are being watched, so
+they record nothing. A helper notes, then calls down.
+
+This matters when a scenario replies to an inbound request. `reply_invite*`, `reply_request` and the
+`SIP.Session.Registrar` helpers already do the noting; a scenario that composes its **own** responses
+must not reach for `SIP.Dialog.reply/5` directly — it would send correctly but appear frozen in the
+monitor, with no `command` and a `state` that never seems to act on anything. Use instead:
+
+```elixir
+SIP.Session.reply(dialog_pid, req, code, reason, upd_fields, label \\ nil)
+```
+
+It notes `label` (default `"reply_<code>"`) then replies. It is a plain function, not a macro, because a
+server scenario builds its responses in helpers that carry the dialog pid explicitly — outside a `state`
+body, where the implicit `sip_ctx` of a macro is out of reach. `label` is worth passing when the response
+has a meaning the bare status code does not convey (`"401 stale"`, `"423 too brief"`, `"503 store down"`).
+
 ### SIP.Session.RegisterUAC
 
 This module can be used to implement a client registration scenario. It is pulled in by
@@ -567,6 +620,13 @@ automatically by `use SIP.Scenario`. It exposes the following helper macros:
   build the offer automatically. `options` is a keyword list:
     - `timeout:` — INVITE transaction timeout, in seconds (default 20)
     - `webrtc:` — `:no` for plain RTP, or a WebRTC flavor forwarded to the media server
+    - `media:` — which m-lines to offer (only used when `sdp_offer` is `:mediaserver`).
+      Default `:tc` (Total Conversation = audio + video + real-time text). Accepts either a
+      **kind atom** — `:audio`, `:video`, `:text`, `:audio_video`, or `:tc` /
+      `:total_conversation` / `:audio_video_text` — **or an explicit list** of medias for full
+      control over the set and order of m-lines, e.g. `media: [:audio, :video, :text]` or
+      `media: [:audio, :text]` (audio + text, no video). List elements may themselves be kind
+      atoms (expanded in place) and duplicates are dropped while order is preserved.
 - `send_auth_INVITE(resp, ruri, sdp_offer, options)` — resend the INVITE authenticated against a
   `401`/`407` challenge response `resp`. Same arguments as `send_INVITE`.
 - `process_invite_reply(resp, transaction_id)` — process a `200 OK` or a `183 Session Progress`
@@ -595,8 +655,9 @@ dialog (Call-ID, CSeq, From/To tags, remote target and route set are filled in a
 - `send_REFER(refer_to, opts \\ [])` — call transfer. `refer_to` is the target; `opts[:referred_by]`
   sets the `Referred-By` header.
 - `send_UPDATE(sdp_or_ms, opts \\ [])` — in-dialog UPDATE carrying an offer: `:mediaserver` (offer
-  built by the media server) or an explicit SDP binary, same convention as `send_INVITE`.
-- `send_reINVITE(sdp_or_ms, opts \\ [])` — re-INVITE to renegotiate media (same convention).
+  built by the media server) or an explicit SDP binary, same convention as `send_INVITE`. `opts`
+  accepts `:webrtc` and `:media` (same values as `send_INVITE`; default `:audio_video` here).
+- `send_reINVITE(sdp_or_ms, opts \\ [])` — re-INVITE to renegotiate media (same convention and opts).
 - `send_NOTIFY(event, body, opts \\ [])` — in-dialog NOTIFY (e.g. the implicit REFER subscription:
   `Event: refer`, sipfrag body).
 - `send_inDialog_OPTIONS()` — in-dialog OPTIONS keep-alive.
@@ -625,7 +686,8 @@ recent one — so the reply macros need not be passed the request.
 - `reply_invite_with_sdp(code, opts \\ [])` — reply `183` or `200` with an SDP answer **negotiated with
   the connected media server** (the scenario must have called `media_connect()`). A local `Contact` is
   added automatically. On a media failure the reply is `500 Media Server Error` (override with
-  `opts[:on_media_error] = {code, reason}`). Other `opts`: `:reason`, `:contact`, `:webrtc`, `:media`.
+  `opts[:on_media_error] = {code, reason}`). Other `opts`: `:reason`, `:contact`, `:webrtc`, and
+  `:media` (same values as `send_INVITE`, including an explicit list; default `:audio_video`).
 - `reply_invite_with_body(code, bodies, opts \\ [])` — reply with an **arbitrary body**. `bodies` is a
   raw binary (Content-Type `application/sdp`), a single `%{contenttype: ct, data: bin}` map, or a list
   of such maps. A multi-element list is serialized as a `multipart/mixed` body (boundary generated
@@ -635,5 +697,85 @@ recent one — so the reply macros need not be passed the request.
 - `challenge_invite(realm, code \\ 407)` — reply `401`/`407` with a digest challenge, reusing the
   dialog nonce machinery (opt-in: `use SIP.Session.CallUAS`).
 
-A scenario **never** replies `100 Trying` or the `487` after a CANCEL itself — both are automatic
-(see the *incoming calls* section above).
+A scenario **never** replies the `487` after a CANCEL itself — it is automatic. A `100 Trying`
+is *not* automatic: send it with `reply_invite(100, "Trying")` if the scenario needs one (see the
+*incoming calls* section above).
+
+### Connecting calls (B2BUA)
+
+`SIP.Session.B2bua` lets one scenario drive **two** dialogs: the incoming call it was started
+for, and a second one it places itself. It is pulled in by `use SIP.Scenario`, so every call
+scenario already has the `b2bua_*` macros.
+
+The inbound leg stays the scenario's own dialog — `reply_invite*`, `last_uas_req()` and the rest
+keep their meaning — and the outbound leg's events arrive **tagged**, `{:outbound, {200, resp,
+trans, dlg}}`, so an `on_events` clause tells the two apart by shape. The relay macros are
+direction-free: they act on the *other* leg, whichever the matched event came from.
+
+```elixir
+b2bua_forward(req, peer, media)   # create the outbound leg
+b2bua_forward(req)                # relay a request onto the other leg
+b2bua_forward_reply(resp)         # relay a response back
+b2bua_reply(req, code, reason)    # answer here, relay nothing
+```
+
+`media` is `false` (the SDP crosses verbatim) or `{:mediaserver, opts}` (both legs terminate
+their media on the server, and neither side ever sees the other's SDP). Legs are wound down
+automatically when the scenario ends, whatever the exit path.
+
+**See [B2BUA](B2BUA)** for the complete macro reference, the `%SIP.B2bua.Peer{}` target
+form, the media modes, and three commented scenarios: a proxy-like direct call to a subscriber
+registered on several devices, a customer service hunting a list of numbers serially, and a
+WebRTC-to-SIP gateway.
+
+### HTTP.Session
+
+This module lets a scenario issue outbound **HTTP** requests (e.g. to a
+provisioning / policy backend) without ever blocking the finite-state machine.
+It is **opt-in**: add `use HTTP.Session` to the scenario. It exposes a single
+macro:
+
+- `http_GET(url, timeout, tag)` — fire an asynchronous HTTP GET.
+    - `url` — the target URL (binary).
+    - `timeout` — the **total** budget of the operation, in **milliseconds**.
+    - `tag` — an atom (or any term) discriminating several concurrent requests.
+
+Like the `SIP.Session.*` macros, `http_GET` operates on the implicit `sip_ctx`:
+it sets `sip_ctx.lasterr` to `:ok` and returns the updated context, so a `goto`
+may follow it directly. But unlike them it **does not** carry the result — the
+request runs in the background and its outcome is delivered **later**, as a
+single tagged message to the scenario mailbox, collected in `on_events`:
+
+```Elixir
+{tag, {:ok, %Req.Response{}}}
+{tag, {:error, reason}}   # reason :: :timeout | Req exception | {:crash, r}
+```
+
+```Elixir
+use HTTP.Session
+
+state query_backend do
+  http_GET("https://backend/api/x", 10_000, :provisioning)
+  on_events do
+    {:provisioning, {:ok, %Req.Response{status: 200, body: b}}} ->
+      appdata_set(:data, b); goto next, "backend OK"
+    {:provisioning, {:ok, %Req.Response{status: c}}} ->
+      scenario_failure("backend HTTP #{c}")
+    {:provisioning, {:error, :timeout}} ->
+      scenario_failure("backend timeout")
+    {:provisioning, {:error, r}} ->
+      scenario_failure("backend error: #{inspect(r)}")
+  end
+end
+```
+
+**Guarantees.** `http_GET` always produces **exactly one** `{tag, …}`
+message, even on timeout — so the `on_events` needs **no** `after` clause for
+that case; the timeout arrives as an `{:error, :timeout}` event. Internally a
+disposable *coordinator* process owns a monitored *worker* running `Req.get/2`
+and arbitrates the timeout with a single `receive`/`after`. On timeout the
+coordinator **kills** the worker, which cancels the in-flight request (its
+pooled connection is reclaimed) so **no late reply can ever pollute a later
+`on_events`**. The blocking wait lives entirely in the throwaway coordinator,
+never in the scenario. See `apps/elixip2/scenarios/http_get_example.exs` for a full example
+and the `HTTP.Session` module doc for the internals.
