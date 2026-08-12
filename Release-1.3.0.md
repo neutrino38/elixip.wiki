@@ -1,134 +1,86 @@
 # Release 1.3.0
 
 2026-08-10 — 81 commits since 1.2.1 (2026-08-08). Theme of the release: **the
-B2BUA**. A scenario can now terminate an incoming call and place a second one of
-its own, then relay between the two for as long as they live — with a media
-server in the middle if it wants one. That covers the three shapes this was built
-for: a proxy-like call to a subscriber registered on several devices, a customer
-service hunting a list of numbers, and a WebRTC-to-SIP gateway. All three ship as
-commented reference scenarios.
+B2BUA**. A scenario can now handle an incoming call and place a second one of
+its own, then bridge the two for as long as they live — with a media
+server in the middle or not.
 
 Unlike a proxy the server stays a user agent on both sides: it owns two dialogs,
 it can hang either of them up, it stays in the signalling path for the whole call,
 and it can meter.
 
-Nothing that existed before changes behaviour. The B2BUA is additive: a scenario
-written against 1.2.1 compiles and runs identically.
 
 ## Framework changes
 
-### The B2BUA itself
+### The B2BUA feature
 
 - new **`SIP.Session.B2bua`**, pulled in by `use SIP.Scenario` — one FSM drives
   **two** dialogs. The inbound leg stays the scenario's own dialog and everything
   already known keeps its meaning; the outbound leg's events arrive **tagged**
-  (`{:outbound, {200, resp, trans, dlg}}`), so an `on_events` clause tells the two
-  apart by shape. The relay verbs take no direction — they act on the *other* leg,
-  whichever the matched event came from, so one clause states a rule once and
-  works both ways
-- `b2bua_forward/3` creates the outbound leg, `b2bua_forward/1` relays a request
-  onto the other leg, `b2bua_forward_reply/1` relays a response back, and
-  `b2bua_reply/3..4` answers here and relays nothing. Nothing is relayed unless
-  the scenario says so
-- a forwarded request is **re-addressed wholesale** — Call-ID, CSeq, tags, route
-  set, Contact — so nothing dialog-scoped from one leg reaches the other. ACK and
-  CANCEL are translated onto the correlated INVITE transaction rather than re-sent
-- **teardown is automatic**, however the scenario ends: an attempt still ringing is
-  CANCELled, an established leg is BYEd, and every relayed request still unanswered
-  gets a final response on the leg it came from. A scenario never unwinds its legs
-  by hand
+  (`{:outbound, {200, resp, trans, dlg}}`), and can be processed by the same scenario.
+
+The module provides functions and macro to create an outbound leg (INVITE for the moment)
+and relay requests and responses back and forth between call legs.
+
+Processing request locally and answering them is also possible.
+
+See B2BUA.md documentation.
 
 ### Where the second call goes
 
-- new **`%SIP.B2bua.Peer{}`**: an ordered target list plus the policy that goes
-  with it — `fork`, `ruri` (rewrite to the target or only route to it), `retry_on`,
-  `use_srv`, `outbound_proxy`, `profile`, `fallback_on`, `notify_progress`. A
-  binary or a `%SIP.Uri{}` is shorthand for a one-target peer
-- **serial hunting**: a device that refuses sends the call to the next target.
-  `b2bua_hunting?/0` is how a scenario tells "this device said no" from "the call
-  is over" — a refusal from one target is swallowed and the next is tried
-- **parallel forking**: an entry of `uris` is a *rung* and a nested entry is a group
-  rung all at once (RFC 3261 §16.6). The first `2xx` wins the rung, the losers are
-  CANCELled, and the caller gets **one** final response — a non-2xx is withheld
-  while a sibling is still pending and the best of the rung surfaces when the last
-  one falls. Serial is that same rule with a rung of one, not a second code path
-- forking creates branches **inside** the leg's dialog, never a second leg: a hunt
-  over ten devices is one outbound dialog and nothing above it notices how many
-  were tried
-- **dynamic targets**: the `SIP.B2bua.TargetProvider` behaviour hands out targets
-  one at a time instead of a static list, with `b2bua_try_next/0` and a per-target
-  ring timeout (`b2bua_ring_timeout/0`)
-- `b2bua_cancel_forward/0` stops the search on purpose — distinct from relaying the
-  caller's CANCEL, which tells the *callee* to stop ringing
-- hunt progress can be surfaced as `{:outbound, …}` events (`notify_progress`)
-- **SRV failover**: `use_srv: true` expands each URI into one target per SRV
-  destination and the hunt walks them. A domain publishing no SRV keeps its URI as
-  given, so the flag is safe to leave on
-- per-peer `outbound_proxy`, winning over the global `:proxyuri`
+- new **`%SIP.B2bua.Peer{}`** struct that enables a rich forward policy settings and
+  can contains a list of destination URIs
+
+- calls policies includes
+  - serial hunting
+  - parallel SIP forking
+  - dynamic targets
+  - SRV resolution with fail-over
+  - outbound proxy settings
+
 
 ### Media between the two legs
 
-- `{:mediaserver, opts}` as the third argument of `b2bua_forward/3`: both legs
-  terminate their media on the server, the bodies that cross are **ours** in both
-  directions and neither side ever sees the other's SDP. `false` keeps the SDP
-  crossing verbatim with no media server involved
-- new **`bridge/3` and `unbridge/2`** in `MediaServer.Behaviour`, implemented by
-  `MediaServer.Mendooze`: one media session, **two endpoints**, attached to each
-  other — an arrangement confirmed against a real Medooze rather than assumed
-- **transcoder chains** when the two sides do not share a codec. `transcode:` is a
-  policy per media: `:avoid` (default) connects the endpoints directly when they
-  agree and transcodes only when they do not, `:force` always transcodes so each
-  side is served the codec it asked for, `:forbid` fails the call instead
-- `inbound:` / `outbound:` say how each leg terminates its media (`webrtc:` takes
-  `:yes`, `:no`, `:if_offered`, `:no_avp`) — this is where a gateway is expressed
-- the bridge is **automatic**: it is built when the `2xx` is relayed, the first
-  moment both SDPs are known. `b2bua_bridge/1` wires it earlier for early media,
-  `b2bua_unbridge/0` takes the media path down without ending the call
-- media handles are **leg-qualified**, and the media plane is call-scoped: the
-  server going away takes the **call** down, not one leg
-  (`{:media_timeout, media}`, `:media_lost`, `:server_disconnected`)
-- a `2xx` whose media cannot be bridged reaches the scenario as a `488` — it reads
-  as one device refusing rather than as the call failing; `b2bua_media_error/0`
-  carries the reason
+By default, B2BUA do not process any media. The reference scenario 
+`direct-call-with-auth.exs` has been extensively tested and debugged using
+Linphone.
 
-### Re-offers on an established call
 
-- **`b2bua_reoffer_kind/1`** classifies a re-INVITE or an UPDATE: `:hold`,
-  `:resume`, `:media_change`, `:address_change`, `:no_sdp`, `:no_change`,
-  `:unknown`. With a media server in the middle, a peer that merely *moved* (a new
-  `c=`, a new port, an ICE restart) has changed nothing the far end can see
-- **`b2bua_reply_reoffer/1`** answers such a re-offer locally and relays nothing. An
-  offerless re-INVITE is answered with an offer of ours whose answer arrives in the
-  ACK; that ACK is absorbed, so the scenario keeps its single ACK clause
+But media relay using a Mediaserver is also supported. This enables NAT traversal but also
+if requested, audio and/or video transcoding.
 
-### Offer profiles
+B2UBA module with media also supports media change (re-INVITE / UPDATE) with three
+main uses cases:
 
-- new **`SIP.B2bua.Profile`** and the `webrtc → avpf → avp` ladder: a callee
-  answering `488` is refusing the **body**, not the call, so it is asked again in a
-  language it may speak before anything else is tried. `%Peer{profile:}` takes
-  `:webrtc_required`, `:webrtc_if_supported`, `:avpf_required`, `:avpf_if_supported`
-  or `:avp`; `fallback_on` says which finals walk the ladder down (default `[488]`)
-- a fallback is a **new INVITE to the same target** on a new CSeq, carrying an offer
-  built by a fresh endpoint — a local description belongs to the endpoint that made
-  it, so another profile means another endpoint. The caller is not part of any of
-  it: their answer was decided when their offer was read
-- each new rung of targets **restarts the ladder at the top** — what one phone
-  refused says nothing about the next one
-- `rtp_profile: :avp | :avpf` is a new connection option in **both** media adapters;
-  the middle rung had no way to be expressed before, an offer being binary
-- `profile: nil` is the default and is not a rung of that ladder: the offer comes
-  from the `outbound:` options exactly as before
+- media addition or removal for total conversation: this one is handled and scenario
+  propagate it between legs
+- on hold / off hold
+- IP address change.
+
+A reference scenario direct-call.exs provides a good example.
+
+
+
+### RTP profile negociation
+
+The B2BUA provide a mecanism to negociate beween WebRTC bitstream and regular SIP
+bitstream. An option enable the outbound leg to retry INVITEs and downgrade the RTP
+profile as follows: `webrtc → avpf → avp`. A 488 Response code is interpreted a request
+to downgrade.
 
 ### Dialog, transaction and message layers
 
-- `SIP.Dialog.fork_branch/2` and `/3` — branches inside one dialog, with `body:` for
-  a new offer on a new CSeq; `start_dialog/5` takes `:tag` and `:fork`
-- a **client-transaction timeout is reported to the application as a synthetic 408**
-  (RFC 3261 §17.1.1.2 / §8.1.3.1). Nothing was said at all before: a request that
-  got no answer left the scenario waiting on its own `after` clause with no idea
-  why, and a hunt never moved past an unreachable device
-- a re-INVITE is answered on its own transaction, and its ACK lands there
-- leg-crossing rules (purge/copy of what must not cross) live in `SIP.Msg.Ops`
+a **client-transaction timeout is reported to the application as a synthetic 408**
+  (RFC 3261 §17.1.1.2 / §8.1.3.1).
+
+Three readings added to `SIP.Msg.Ops`: `from_username/1` / `to_username/1` (the raw
+claims, where `asserted_username/1` prefers the verified digest name) and
+`in_dialog?/1` (does the request carry a To tag).
+
+### The registrar session layer
+
+- the `SIP.Session.Registrar` verbs have been imrpoved totake the **scenario context** 
+as their first argument and be more friendly to scripts.it can act on
 
 ### Resilience
 
@@ -145,27 +97,19 @@ written against 1.2.1 compiles and runs identically.
 
 ## Framework corrections
 
-- **SRV resolution never worked.** `resolve_srv_multiple/2` pattern-matched its index
-  against `0`, so every other index raised `FunctionClauseError`; the "no more
-  priorities" branch was dead; the weighted draw ran once per priority group and
-  discarded the rest, where RFC 2782 uses weight to *order* a group; and an
-  all-zero-weight group reached `:rand.uniform(0)` and crashed — weight 0 being
-  exactly what an operator that does not load-balance publishes. Rewritten as
-  `order_srv/1` (pure, tested without a resolver) + `srv_targets/1`
+- **DNS SRV resolution corrected.** + `srv_targets/1` that returns a peer populated with a list of URI.
 - **a client transaction in `:cancelling` dropped every final response.** So a
-  cancelled INVITE was never ACKed (§17.1.1.2), the dialog was never told the branch
-  had ended, and a `2xx` crossing our CANCEL was discarded before anything could
-  clean it up. Cancelling asks; only a final decides
+  cancelled INVITE was never ACKed (§17.1.1.2). This was corrected.
 - every branch after the first ignored the peer's `ruri: :keep` (a trunk's second
   branch was rewritten to the gateway's URI) and its `outbound_proxy`
 - `address_in_dialog/2` restores **both** identities on an outbound dialog
 - **mendooze: media arriving before the answer no longer loses `:ice_connected`.**
-  The receive plane opens early — `EndpointStartReceiving` is what allocates the port
-  we advertise — so the far end can be sending well before its SDP reaches us, which
-  as a UAC is the ordinary case. Each early `{:media_connected, media}` was evaluated
-  against an empty expectation set, discarded, and never re-armed: a scenario waiting
-  on `:ice_connected` waited for ever while the media flowed. This is as old as the
-  connectivity redesign and affects **any** UAC scenario, not only the B2BUA
+- the registrar scenarios still watched for `:tcp_closed` / `:tls_closed` /
+  `:wss_closed`, replaced by one `:transport_down`: the guard matched nothing, so a
+  dropped connection was recorded as a registration ending normally
+- **a refused REGISTER no longer ends the registrar instance.** The dialog outlives
+  the scenario and kept casting the next REGISTER to a dead process — no answer at
+  all for the client until the dialog expired, up to an hour
 
 ## Domain Specific Language changes
 
@@ -175,6 +119,7 @@ written against 1.2.1 compiles and runs identically.
   form described above
 - like the other DSL verbs, the B2BUA macros rebind the scenario context in place:
   they return nothing and their verdict is read from `sip_ctx.lasterr`
+- **`last_uas_req()` now covers REGISTER**
 
 ## elixipp testing tool changes
 
@@ -213,35 +158,37 @@ ignored with a warning** — the change is deferred, not made.
 ### Packaging
 
 - `mcu.exs` and `mcu_adhoc.exs` now ship with **`kelixip-mod-mcu`** instead of the
-  core. Every conference verb they call is the module's, so a core-only host had two
-  scripts it could not run. `script_dir` itself still belongs to the core, which the
-  module package depends on at the same version
-- no new package and no new path otherwise
+  core. 
 
 ### auth_db
 
-No change.
+- **it authenticates any request, not only REGISTER**: new `authenticate/3`, same
+  verdict plus the identity the digest proved. `do_registration_auth/3` is that
+  function applied to a registration, unchanged for callers
+- new `challengeable?/1` — an initial request other than ACK, CANCEL and OPTIONS
+- new **identity check**: a valid digest proves who holds the password, not that the
+  `From` is theirs. `[module.auth_db] identity_check` = `strict` / `warn` / `off`,
+  shipped as `warn` (allow and log) so no legitimate deployment turns into a 403 on
+  upgrade
+- a refused request logs the cause (`bad_password`, `unknown_user`, `bad_realm`);
+  the wire answer stays a bare `403`
+- new `fetch_credential/3`: the secret as `{:ha1, algorithm, hex}` — the backend's
+  abstraction point ([docs/design/evolution-auth-db.md](https://github.com/neutrino38/elixip/blob/master/docs/design/evolution-auth-db.md))
 
 ### registrar
 
+- **`save/2` takes the scenario context**: `save(sip_ctx, req)` 
+  `save(req, domain, dialog_pid, info)` form stays for callers with no context
+- the facade reports to the monitor (`:db` command `registrar_save`),.
 - new **`targets/2`**: where to call the AOR a request asks for, returned as a
-  `%SIP.B2bua.Peer{}` ready to hand to `b2bua_forward/3`. The B2BUA-shaped
-  counterpart of `lookup/1` — a B2BUA builds its own forwarded request and needs
-  targets, not rewritten requests
-- the contacts come back **grouped by descending Contact `q`** (absent `q` ranks
-  top; equal `q` keeps registration order), each stamped with its destination and
-  registration flow, with `fork: :parallel` — so a subscriber's devices of equal
-  preference ring at the same time and the groups are walked in order. A script
-  wanting another policy edits the struct it gets back
+  `%SIP.B2bua.Peer{}` 
+-
 - one atom per failure, each mapping to one SIP answer: `:notfound` (480),
   `:no_aor` (400), `:unavailable` (500)
 
 ### mcu
 
 - `bridge/3` and `unbridge/2` answer `{:error, :not_supported}` / `:ok`. A
-  conference leg's far end is the mixer, and a mixer is what two legs are already
-  joined **through**: bridging a pair directly would take them out of the mix. A
-  two-party call is a conference of two
 
 ## Documentation
 
@@ -256,22 +203,15 @@ No change.
 
 ## Test suite
 
-Not a release feature, but the reason the suite can be trusted at this size. The
-order-dependence was traced with data — five full runs before, five after, failures
-aggregated by module — and the causes fixed rather than worked around:
-
-- a global config (`:proxyuri`, `:proxyusesrv`) that six modules wrote and one
-  restored, so whichever ran last decided what the next one saw
-- the fake JSR309 server died with the test process that opened its listen socket,
-  while every connection was still tearing down: 447 refused teardown RPCs per run
-- the shared UDP mockup singleton, now one instance per suite
-- 120 tests moved to async; two shared support modules replaced 15 copies of the
-  same helper across 20 fixture sites
+Test suite was reviewed and several errors and flaky tests were corrected. Lots of
+refactor to put common code in helper modules.
 
 ## Dependencies
 
 - [mediaserver 1.12.2](https://github.com/neutrino38/mediaserver/releases/tag/1.12.2)
-  — unchanged since 1.2.1. The B2BUA media work asked nothing new of the server: the
-  two-endpoint arrangement, the transcoder chains and the `rtp_profile:` option all
-  use RPCs it already exposes, read from its own source and exercised against a live
-  one
+  — unchanged since 1.2.1.
+
+## Security
+
+CycloneDX tooling has been integrated and from now on, the release will be shipped
+with its SBOM file to comply with the EU Cyber Resiliancy Act (CRA)
