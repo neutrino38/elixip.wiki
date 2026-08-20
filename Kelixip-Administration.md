@@ -351,7 +351,7 @@ prints their usage rather than "unknown module".
 Of the shipped modules, only [mcu](Module-MCU) contributes commands today —
 [registrar](Module-Registrar) and [auth_db](Module-Auth-DB) contribute
 none. The mechanism is documented in
-[Modules](Kelixip-Modules#control-surface-kelictl--rest).
+[Modules](Kelixip-Modules#module-administration-kelictl--rest-api).
 
 ## Parity with REST
 

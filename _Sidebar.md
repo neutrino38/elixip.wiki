@@ -1,7 +1,7 @@
 ### Elixip
 
 - [Home](Home)
-- [DSL — SIP scenario language](DSL)
+- [FSL — the Finite State Language](FSL)
 - [Building the artifacts](Build)
 
 **elixipp — the test tool**
@@ -26,12 +26,13 @@
 
 **Call processing**
 - [B2BUA](B2BUA)
-
-**Transport**
-- [TCP Listener Design](TCP-Listener-Design)
+- [Codec negotiation](Codec-Negotiation)
 
 **Releases**
 - [All releases](Releases)
+- [1.5.0](Release-1.5.0)
+- [1.4.1](Release-1.4.1)
+- [1.4.0](Release-1.4.0)
 - [1.3.0](Release-1.3.0)
 - [1.2.1](Release-1.2.1)
 - [1.2.0](Release-1.2.0)

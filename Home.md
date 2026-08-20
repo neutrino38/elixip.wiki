@@ -2,7 +2,8 @@
 
 **Elixip is a personal project to write a multipurpose SIP application layer.**
 
-It provides a [Domain Specific Language](https://elixir.hexdocs.pm/1.20.1/domain-specific-languages.html)
+It provides the **Finite State Language (FSL)**, a
+[domain specific language](https://elixir.hexdocs.pm/1.20.1/domain-specific-languages.html)
 specialized to describe call scenarios. It is vaguely inspired by the K language developed by the N-SOFT
 company as part of their Rekoll product. The scenario itself is an .exs file and takes advantage of the
 Elixir syntax to provide a finite state machine (FSM) programming model. This is to me the most explicit
@@ -25,7 +26,7 @@ The reasoning behind the project is developed in three articles:
 - [Programmable telecoms, the way it should be](https://www.linkedin.com/pulse/programmable-telecoms-way-should-emmanuel-buu--emxoe/)
   — why this project exists, and the history of the ideas it builds on.
 - [What a native language for telco services looks like](https://www.linkedin.com/pulse/what-native-language-telco-services-looks-like-emmanuel-buu--wujre/)
-  — why a DSL, and what it buys over a general-purpose API.
+  — why a dedicated language, and what it buys over a general-purpose API.
 - [Taming large state machines: Service Building Blocks](https://www.linkedin.com/pulse/taming-large-state-machines-service-building-blocks-elixip-buu--pctie/)
   — the Service Building Blocks (SBB) model, still to come.
 
@@ -34,11 +35,11 @@ The reasoning behind the project is developed in three articles:
 The project will provide in the long term:
 
 - a testing tool called **elixipp**, similar to sipp, capable of running elixip scenarios to test other SIP servers.
-- a mini scriptable Session Border Controller, called **borderline**, using the DSL to fine-tune message handling.
+- a mini scriptable Session Border Controller, called **borderline**, using FSL to fine-tune message handling.
 - a scriptable and extensible SIP application inspired by kamailio. Called **kelixip**.
 
 In terms of capabilities, the emphasis will be on:
-- support for Total Conversation calls with any combination of audio/video/realtime text media including using the WebRTC bitstream
+- support for Total Conversation calls with any combination of audio/video/realtime text media including using the WebRTC bitstream — [how each medium's codec is chosen](Codec-Negotiation)
 - support for SIP over UDP, TCP, TLS and WSS
 - support for clustering and load sharing
 
@@ -48,8 +49,11 @@ In terms of capabilities, the emphasis will be on:
 - Fully native Elixir SIP stack: implemented
 - Support for SIP over UDP, TCP, TLS and WSS: implemented
 - Media Control interface: implemented
-- Domain Specific Language definition: see [DSL](DSL)
+- [Finite State Language definition](FSL): first version released
 - SIP.Scenario Scripting Engine: done
+- [Back to back user agent](B2BUA): first release
+- [Codec negotiation across two legs](Codec-Negotiation), with a transcoding
+  policy per media: implemented
 
 ### Testing tool: elixipp
 - Interactive command elixpp for testing tools: done
@@ -59,7 +63,7 @@ In terms of capabilities, the emphasis will be on:
 
 ### Scriptable SIP server kelixip
 
-- plus loadable `.beam` modules: done,
+- Loadable `.beam` [modules](Kelixip-Modules): done,
 - declarative TOML config with hot-reloadable: done
 - a CLI + REST control API, and Prometheus metrics: done.
 - domains/dial-plan
@@ -71,11 +75,11 @@ In terms of capabilities, the emphasis will be on:
 - kelixip B2BUA and call processing: in progress
 
 ## Roadmap
-- DSL: [Service Building Blocks](https://www.linkedin.com/pulse/taming-large-state-machines-service-building-blocks-elixip-buu--pctie/)
+- FSL: [Service Building Blocks](https://www.linkedin.com/pulse/taming-large-state-machines-service-building-blocks-elixip-buu--pctie/)
   concept inspired by Jain SLEE 1.1
 - kelixip and elixip `presence` support including some level of LoST support
 - kelixip distributed cluster tech
-- DSL: formal proof of scenario correctness
+- FSL: formal proof of scenario correctness
 - Total Conversation call recorder
 - Automated call captionning
 - Push notification support
@@ -95,20 +99,21 @@ In terms of capabilities, the emphasis will be on:
   - XMPP support as first class citizen
   - Matrix protocol support as first class cizizen
 
-## The Domain Specific Language for SIP scenarios
+## The Finite State Language
 
-Elixip provides a [Domain Specific Language](https://elixir.hexdocs.pm/1.20.1/domain-specific-languages.html)
+Elixip provides the **Finite State Language (FSL)**, a
+[domain specific language](https://elixir.hexdocs.pm/1.20.1/domain-specific-languages.html)
 to describe SIP / call scenarios as finite state machines, written as `.exs` files. It covers the `config`
-block, the `state` / `on_events` / `goto` finite-state-machine model, the scenario context (`sip_ctx`),
-sub-scenarios (`sub_fsm`) and cooperative shutdown, exception handling, how the engine works under the hood,
+block, the `state` / `on_events` / `goto` / `stay` finite-state-machine model, the scenario context (`sip_ctx`),
+sub-scenarios (`spawn_fsm`) and cooperative shutdown, exception handling, how the engine works under the hood,
 and the `SIP.Session.*` macro helpers — for both **client (UAC)** scenarios and **server (UAS)** scenarios
 (a REGISTER registrar, or a call server that answers incoming `INVITE`s with the `reply_invite*` macros).
 
-**👉 The full DSL reference now lives in [DSL](DSL).**
+**👉 The full FSL reference lives in [FSL](FSL).**
 
 # elixipp: the testing tool
 
-`elixipp` is the test tool of the project: a sipp replacement that runs DSL
+`elixipp` is the test tool of the project: a sipp replacement that runs FSL
 scenarios as a client (UAC) or a server (UAS), and can drive a media server to
 fully simulate SIP calls. It covers running scenarios from `mix` or as a
 standalone escript, the built-in scenarios, the command-line options, the live
@@ -119,12 +124,32 @@ the sequence diagram.
 
 # kelixip: the application server
 
-`kelixip` is the productized SIP server built on the same stack: TOML-declared
-domains, script-per-function dispatch, loadable modules (registrar, database
-auth, conferencing), a control CLI/REST API and Prometheus metrics.
+`kelixip` is the [productized SIP server](Kelixip)  built on the same stack
+- 👉 TOML-declared domains, 
+- 👉 script-per-function dispatch,
+- 👉 [loadable modules](Kelixip-Modules) , 
+- 👉 a control CLI / [REST API](Kelixip-REST-API), 
+- 👉 and Prometheus metrics.
 
-**👉 The operator manual lives in [kelixip manual](Kelixip).**
-**👉 The conferencing module has its own guide: [mcu operating guide](MCU-Guide).**
+# Design documentation
+
+How it is built, and why. Eight documents under [`docs/design/`](https://github.com/neutrino38/elixip/tree/master/docs/design/),
+each covering what is implemented and running:
+
+| Document | Covers |
+|---|---|
+| [docs/design/DESIGN-SIPSTACK.md](https://github.com/neutrino38/elixip/blob/master/docs/design/DESIGN-SIPSTACK.md) | transport, message, transaction and dialog layers |
+| [docs/design/DESIGN-FRAMEWORK.md](https://github.com/neutrino38/elixip/blob/master/docs/design/DESIGN-FRAMEWORK.md) | session layer, mixins, B2BUA, media and the media-server adapters |
+| [docs/design/DESIGN-FSL.md](https://github.com/neutrino38/elixip/blob/master/docs/design/DESIGN-FSL.md) | the language, its macros and the FSM engine |
+| [docs/design/DESIGN-ELIXIPP.md](https://github.com/neutrino38/elixip/blob/master/docs/design/DESIGN-ELIXIPP.md) | the test tool |
+| [docs/design/DESIGN-KELIXIP.md](https://github.com/neutrino38/elixip/blob/master/docs/design/DESIGN-KELIXIP.md) | the application server and its module system |
+| [docs/design/DESIGN-MCU.md](https://github.com/neutrino38/elixip/blob/master/docs/design/DESIGN-MCU.md) | the conferencing module |
+| [docs/design/DESIGN-AUTH.md](https://github.com/neutrino38/elixip/blob/master/docs/design/DESIGN-AUTH.md) | what kelixip challenges: which realm, which identity, 401 vs 407, which requests |
+| [docs/design/DESIGN-SBB.md](https://github.com/neutrino38/elixip/blob/master/docs/design/DESIGN-SBB.md) | service building blocks: the engine, the return contract, `call` and `bridge` |
+
+The other documents in that directory are designs **not yet implemented**;
+[`docs/design/notes/`](https://github.com/neutrino38/elixip/tree/master/docs/design/notes/) holds source studies and investigation
+records.
 
 # License
 

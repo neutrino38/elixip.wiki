@@ -6,7 +6,7 @@ telling you, and where to look when it does not work.
 The reference — installing the module, every `[module.mcu]` key, the script macros, the
 `kelictl` commands — is [mcu](Module-MCU), and the wire contract is
 [mcu REST API](MCU-API). The decisions that shape what you see at runtime are stated
-here, where they matter; [docs/design/mcu_module.md](https://github.com/neutrino38/elixip/blob/master/docs/design/mcu_module.md) holds
+here, where they matter; [docs/design/DESIGN-MCU.md](https://github.com/neutrino38/elixip/blob/master/docs/design/DESIGN-MCU.md) holds
 the long form for whoever wants it.
 
 ---

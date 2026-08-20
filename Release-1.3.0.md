@@ -113,7 +113,7 @@ as their first argument and be more friendly to scripts.it can act on
 
 ## Domain Specific Language changes
 
-- new **Connecting calls (B2BUA)** section in [DSL](DSL); the `b2bua_*`
+- new **Connecting calls (B2BUA)** section in [DSL](FSL); the `b2bua_*`
   macros need no opt-in beyond `use SIP.Scenario`
 - the `@media` attribute takes the `{:mediaserver, inbound:, outbound:, transcode:}`
   form described above
@@ -139,7 +139,7 @@ No functional change. Four reference scenarios ship with it:
   [`direct-call.exs`](https://github.com/neutrino38/elixip/blob/master/apps/kelixip/scripts/direct-call.exs) (kamailio's
   `lookup("location"); t_relay()` done as a B2BUA — and the difference is that we
   stay in the signalling path for the whole call) and
-  [`b2bua.exs`](https://github.com/neutrino38/elixip/blob/master/apps/kelixip/scripts/b2bua.exs)
+  [`b2bua.exs`](https://github.com/neutrino38/elixip/blob/1.3.0/apps/kelixip/scripts/b2bua.exs)
 - `mcu.exs` / `mcu_adhoc.exs` also tear the call down on `:server_disconnected`
   reported by their **own** media connection, not only on the module's relay of it:
   `media_connect/0` makes the script the event sink, so both routes reach it and

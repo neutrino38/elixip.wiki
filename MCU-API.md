@@ -7,7 +7,7 @@ read this page and you can implement a client without reading the Elixir.
 * the module itself (config keys, facades, `kelictl`, events) is [mcu](Module-MCU);
 * the core REST frontal (`/status`, `/domains`, auth config) is
   [REST API](Kelixip-REST-API);
-* the *why* of every decision is [docs/design/mcu_module.md](https://github.com/neutrino38/elixip/blob/master/docs/design/mcu_module.md).
+* the *why* of every decision is [docs/design/DESIGN-MCU.md](https://github.com/neutrino38/elixip/blob/master/docs/design/DESIGN-MCU.md).
 
 > **The running node is authoritative.** `GET /modules/mcu` publishes the same
 > declaration this page describes — command names, methods, path templates, arguments,
